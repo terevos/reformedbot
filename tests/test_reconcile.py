@@ -120,7 +120,7 @@ def test_the_done_marker_matches_the_action_in_the_header(wired: Any, fake_reddi
 
     L._reconcile_modqueue_state(slack, feed, POLL)
 
-    assert marker_of(slack) == "❌ DONE ❌", "the marker says the same as the header"
+    assert marker_of(slack) == "❌ DONE by terevos2 ❌", "the marker says the same as the header"
 
 
 def test_a_non_gavel_marker_is_still_stripped_on_rebuild(wired: Any, fake_reddit: Any) -> None:
@@ -140,6 +140,23 @@ def test_a_non_gavel_marker_is_still_stripped_on_rebuild(wired: Any, fake_reddit
     assert blocks[1]["text"]["text"] == "d", "the detail section survives, not the old marker"
 
 
+def test_a_named_marker_is_still_stripped_on_rebuild(wired: Any, fake_reddit: Any) -> None:
+    """A marker naming its resolver is a marker too, or rebuilds stack them."""
+    feed, actions, slack = wired
+    log_item(actions)
+    slack.seed_message("900.0", [
+        {"type": "section", "text": {"type": "mrkdwn", "text": "d"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": "✅ DONE by JCmathetes ✅"}},
+    ])
+    fake_reddit.items["a1"] = FakeItem("a1", removed=True, banned_by=FakeRedditor("terevos2"))
+
+    L._reconcile_modqueue_state(slack, feed, POLL)
+
+    blocks = card_blocks(slack)
+    assert sum(RedditActions.is_done_marker(b) for b in blocks) == 1
+    assert marker_of(slack) == "❌ DONE by terevos2 ❌"
+
+
 # ---------------------------------------------------------------------------
 # late resolution: a gavel that becomes the real action
 # ---------------------------------------------------------------------------
@@ -154,7 +171,7 @@ def test_a_gavel_card_is_restamped_once_reddit_names_the_action(wired: Any, fake
     L._reconcile_modqueue_state(slack, feed, POLL)
 
     assert header_of(slack).endswith("❌ DONE — terevos2"), "still credits the mod who clicked Done"
-    assert marker_of(slack) == "❌ DONE ❌"
+    assert marker_of(slack) == "❌ DONE by terevos2 ❌"
     assert actions.get_item_info(CHANNEL, "a1")["done_action"] == "removed"
 
 

@@ -307,7 +307,7 @@ class RedditActions:
             logging.warning(f"Ignoring unknown CONTROLS value(s) {', '.join(unknown)} — valid: {', '.join(cls.VALID_CONTROLS)}")
         return frozenset(n for n in names if n in cls.VALID_CONTROLS)
 
-    def __init__(self, subreddit: str, no_repost: bool = False, reddit: Optional[Any] = None, log_dir: str = "logs", mod_list: Optional[List[str]] = None, controls: Optional[Any] = None) -> None:
+    def __init__(self, subreddit: str, no_repost: bool = False, reddit: Optional[Any] = None, log_dir: str = "logs", mod_list: Optional[List[str]] = None, controls: Optional[Any] = None, mod_names: Optional[Dict[str, str]] = None) -> None:
         """Initialise the Reddit connection and subreddit handle.
 
         Args:
@@ -327,6 +327,8 @@ class RedditActions:
                 reads the real one from Reddit.
             controls: Which card controls this feed offers (see
                 :attr:`VALID_CONTROLS`). Defaults to :attr:`DEFAULT_CONTROLS`.
+            mod_names: Slack user ID (upper case) → Reddit username, used to
+                name voters in the tally.
         """
         self._reddit = reddit if reddit is not None else praw.Reddit('reformedbot', user_agent='reformedbot user agent')
         self.subreddit_name: str = subreddit
@@ -345,6 +347,7 @@ class RedditActions:
         self.mod_list: List[str] = list(mod_list or [])
         self._mod_list_next_refresh: float = 0.0  # 0 = never loaded, refresh at the first opportunity
         self.controls: frozenset = frozenset(controls) if controls is not None else frozenset(self.DEFAULT_CONTROLS)
+        self.mod_names: Dict[str, str] = dict(mod_names or {})
 
     @property
     def voting_enabled(self) -> bool:
@@ -432,8 +435,9 @@ class RedditActions:
     # A done marker as written by any version of the bot: the word DONE flanked
     # by one emoji, whichever it is. Cards posted before the emoji varied still
     # have to be recognised, so the marker is matched by shape rather than by
-    # comparing against DONE_MARKER_TEXT.
-    _DONE_MARKER_RE = re.compile(r"^\S+ DONE \S+$")
+    # comparing against DONE_MARKER_TEXT. Newer markers also name who resolved
+    # it (``✅ DONE by someone ✅``), older ones do not; both are markers.
+    _DONE_MARKER_RE = re.compile(r"^\S+ DONE(?: by .+)? \S+$")
 
     # Header status for a card that went done and came back open, so a mod
     # scrolling past can tell a re-opened item from one that was never resolved.
@@ -470,14 +474,17 @@ class RedditActions:
         return cls.ACTION_EMOJI.get(action, cls.DONE_EMOJI_DEFAULT)
 
     @classmethod
-    def done_marker_text(cls, emoji: str = "") -> str:
+    def done_marker_text(cls, emoji: str = "", done_by: str = "") -> str:
         """Return the in-card DONE marker, flanked by *emoji*.
 
         Defaults to the gavel, so a card marked done with no known Reddit
-        action reads the same as it always has.
+        action reads the same as it always has. *done_by* is the Reddit name
+        of whoever resolved it, written bare (no ``u/`` or ``@``); with no name
+        the marker is plain ``DONE``.
         """
         e = emoji or cls.DONE_EMOJI_DEFAULT
-        return f"{e} DONE {e}"
+        by = f" by {done_by}" if done_by else ""
+        return f"{e} DONE{by} {e}"
 
     @classmethod
     def is_done_marker(cls, block: Dict[str, Any]) -> bool:
@@ -564,7 +571,7 @@ class RedditActions:
         return {
             "type": "section",
             "block_id": f"vote_tally_{item_id}",
-            "text": {"type": "mrkdwn", "text": self.format_vote_tally(votes or {})},
+            "text": {"type": "mrkdwn", "text": self.format_vote_tally(votes or {}, self.mod_names)},
         }
 
     # Authors that name no real account, so Warn/Ban have no target and are
@@ -739,23 +746,26 @@ class RedditActions:
         return any(key in cls.HOLD_OPEN_VOTES for user_votes in votes.values() for key in cls.vote_keys(user_votes))
 
     @staticmethod
-    def format_vote_tally(votes: Dict[str, Any]) -> str:
+    def format_vote_tally(votes: Dict[str, Any], mod_names: Optional[Dict[str, str]] = None) -> str:
         """Return a mrkdwn summary of current votes.
 
-        Groups voters by their choice and lists Slack user mentions next to
-        each option.  Returns ``'_No votes yet_'`` when *votes* is empty.
+        Groups voters by their choice and lists their bare Reddit names next to
+        each option. A voter missing from *mod_names* (a mod since dropped from
+        ``slack.ini``) is shown as a Slack mention, since a raw ID names nobody.  Returns ``'_No votes yet_'`` when *votes* is empty.
 
         Args:
             votes: Dict mapping Slack user IDs to a list of vote-key strings.
+            mod_names: Slack user ID (upper case) → Reddit username.
         """
         if not votes:
             return "_No votes yet_"
+        names = mod_names or {}
         key_to_display = {k: d for k, d in RedditActions.VOTE_OPTIONS}
         tally: Dict[str, List[str]] = {}
         for user_id, user_votes in votes.items():
             for key in RedditActions.vote_keys(user_votes):
                 display = key_to_display.get(key, key)
-                tally.setdefault(display, []).append(f"<@{user_id}>")
+                tally.setdefault(display, []).append(names.get(user_id.upper()) or f"<@{user_id}>")
         if not tally:
             return "_No votes yet_"
         lines = [
@@ -1690,7 +1700,7 @@ class RedditActions:
         ]
         return blocks
 
-    def build_item_blocks_done(self, channel: str, item_id: str, header_text: str, live_blocks: Optional[List[Dict[str, Any]]] = None, done_emoji: str = "") -> Optional[List[Dict[str, Any]]]:
+    def build_item_blocks_done(self, channel: str, item_id: str, header_text: str, live_blocks: Optional[List[Dict[str, Any]]] = None, done_emoji: str = "", done_by: str = "") -> Optional[List[Dict[str, Any]]]:
         """Build the blocks for a done modqueue item.
 
         Keeps the item details and the vote tally visible, replaces the vote and
@@ -1707,6 +1717,8 @@ class RedditActions:
                 header instead of always showing the gavel. Callers pass
                 :meth:`action_emoji` of whatever Reddit says happened; the
                 default is the gavel, for a done state with no known action.
+            done_by: Reddit name of whoever resolved it, shown in the marker
+                (``✅ DONE by someone ✅``); omitted when not known.
 
         Returns:
             Block Kit block list, or ``None`` if the item cannot be rendered.
@@ -1721,7 +1733,7 @@ class RedditActions:
             blocks.append(self._build_vote_tally_block(item_id, info.get("votes", {})))
         blocks += [
             {"type": "divider"},
-            {"type": "section", "text": {"type": "mrkdwn", "text": self.done_marker_text(done_emoji)}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": self.done_marker_text(done_emoji, done_by)}},
             self._build_reopen_block(item_id, info.get("item_type", "submission")),
         ]
         return blocks

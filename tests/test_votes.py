@@ -111,6 +111,13 @@ def test_vote_tally_renders_each_voter(actions: RedditActions) -> None:
     assert "U1" in tally and "U2" in tally
 
 
+def test_vote_tally_names_voters_without_mentioning_them(actions: RedditActions) -> None:
+    actions.mod_names = {"U1": "JCmathetes"}
+    text = actions._build_vote_tally_block("abc", {"U1": ["approve"], "U2": ["approve"]})["text"]["text"]
+    assert "JCmathetes" in text and "<@U1>" not in text
+    assert "<@U2>" in text, "a voter with no configured name is still identifiable"
+
+
 def test_vote_tally_is_stable_when_empty(actions: RedditActions) -> None:
     assert isinstance(RedditActions.format_vote_tally({}), str)
 

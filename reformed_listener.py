@@ -408,7 +408,7 @@ def _startup() -> None:
                 sessions[feed.reddit_account] = praw.Reddit(feed.reddit_account, user_agent=f'reformedbot user agent ({feed.reddit_account})')
             except configparser.NoSectionError:
                 raise SystemExit(f"{feed.label} uses REDDIT_ACCOUNT = {feed.reddit_account}, but praw.ini has no [{feed.reddit_account}] section")
-        feed.reddit = RedditActions(feed.subreddit, reddit=sessions[feed.reddit_account], controls=feed.controls)
+        feed.reddit = RedditActions(feed.subreddit, reddit=sessions[feed.reddit_account], controls=feed.controls, mod_names={**mod_slack_ids, **feed.mods})
 
     for feed in feeds:
         feed.resolve(slack_token)
@@ -921,7 +921,7 @@ def _mark_item_as_ban_hold(client: Any, feed: Feed, channel: str, item_id: str, 
         logging.warning(f"Could not mark ban hold for {item_id}: {e}")
 
 
-def _mark_item_as_actioned(client: Any, feed: Feed, channel: str, ts: str, header_text: str, done_emoji: str = "") -> None:
+def _mark_item_as_actioned(client: Any, feed: Feed, channel: str, ts: str, header_text: str, done_emoji: str = "", done_by: str = "") -> None:
     """Update a modqueue item message with a prominent status header and strip buttons.
 
     Rebuilds the message in its done state: status header, item details, the
@@ -938,6 +938,8 @@ def _mark_item_as_actioned(client: Any, feed: Feed, channel: str, ts: str, heade
         done_emoji: Emoji for the in-card DONE marker, so it says the same thing
             as the header's. Defaults to the gavel — a done state whose Reddit
             action is not known.
+        done_by: Reddit name of whoever resolved it, named in the marker
+            (``✅ DONE by someone ✅``). Blank leaves the marker plain.
     """
     reddit = feed.reddit
     try:
@@ -955,7 +957,7 @@ def _mark_item_as_actioned(client: Any, feed: Feed, channel: str, ts: str, heade
             logging.warning(f"mark_item_as_actioned: could not identify item for ts {ts}")
             return
 
-        new_blocks = reddit.build_item_blocks_done(channel, item_id, header_text, original_blocks, done_emoji=done_emoji)
+        new_blocks = reddit.build_item_blocks_done(channel, item_id, header_text, original_blocks, done_emoji=done_emoji, done_by=done_by)
         if not new_blocks:
             logging.warning(f"mark_item_as_actioned: no blocks available for {item_id}")
             return
@@ -1011,7 +1013,7 @@ def _upgrade_done_status(client: Any, feed: Feed, channel: str, item_id: str, it
     # was auto-done takes the auto-done wording, since nobody clicked anything.
     done_by = item_data.get("done_by") or ""
     header = f"{emoji} DONE — {done_by}" if done_by else f"{emoji} DONE — {mod_name} ({action} on Reddit)"
-    _mark_item_as_actioned(client, feed, channel, ts, header, done_emoji=emoji)
+    _mark_item_as_actioned(client, feed, channel, ts, header, done_emoji=emoji, done_by=done_by or mod_name)
 
     note_ts = item_data.get("done_note_ts")
     if note_ts and done_by:
@@ -1330,7 +1332,7 @@ def handle_mark_done(ack: Any, body: Dict[str, Any], client: Any) -> None:
         item_type = feed.reddit.get_item_info(channel, item_id).get("item_type", "submission")
         _, action = feed.reddit.get_item_resolution(item_id, item_type)
         emoji = feed.reddit.action_emoji(action)
-        _mark_item_as_actioned(client, feed, channel, ts, f"{emoji} DONE — {mod_reddit}", done_emoji=emoji)
+        _mark_item_as_actioned(client, feed, channel, ts, f"{emoji} DONE — {mod_reddit}", done_emoji=emoji, done_by=mod_reddit)
         note_ts = ""
         try:
             note_ts = (client.chat_postMessage(channel=channel, thread_ts=ts, text=_done_note_text(emoji, mod_reddit)) or {}).get("ts", "")
@@ -1419,7 +1421,7 @@ def handle_modqueue_action_dormant(ack: Any, body: Dict[str, Any], client: Any) 
         try:
             reddit.approve_item(item_id)
             mod_reddit = _mod_display_name(user_id, feed)
-            _mark_item_as_actioned(client, feed, channel, ts, f"✅ APPROVED — {mod_reddit}", done_emoji=feed.reddit.action_emoji("approved"))
+            _mark_item_as_actioned(client, feed, channel, ts, f"✅ APPROVED — {mod_reddit}", done_emoji=feed.reddit.action_emoji("approved"), done_by=mod_reddit)
             client.chat_postMessage(channel=channel, thread_ts=ts, text=f":white_check_mark: *Approved* by {mod_reddit}")
             # Approving takes the item out of the Reddit modqueue, so record it
             # done here rather than waiting for the poll loop to notice.
@@ -1434,7 +1436,7 @@ def handle_modqueue_action_dormant(ack: Any, body: Dict[str, Any], client: Any) 
         try:
             reddit.approve_and_ignore_reports(item_id, item_type)
             mod_reddit = _mod_display_name(user_id, feed)
-            _mark_item_as_actioned(client, feed, channel, ts, f"✅ APPROVED — {mod_reddit} (reports ignored)", done_emoji=feed.reddit.action_emoji("approved"))
+            _mark_item_as_actioned(client, feed, channel, ts, f"✅ APPROVED — {mod_reddit} (reports ignored)", done_emoji=feed.reddit.action_emoji("approved"), done_by=mod_reddit)
             client.chat_postMessage(channel=channel, thread_ts=ts, text=f":white_check_mark: *Approved* by {mod_reddit}, and future reports on this item are ignored")
             reddit.set_item_done_at(channel, item_id, time.time())
             _check_queue_clear_and_post(client, feed)
@@ -1607,7 +1609,7 @@ def handle_removal_submitted(ack: Any, body: Dict[str, Any], client: Any) -> Non
             detail_parts.append(f"<{message_url}|View Removal Message>")
         details = " | ".join(detail_parts)
         if channel and ts:
-            _mark_item_as_actioned(client, feed, channel, ts, f"❌ REMOVED — {mod_reddit}", done_emoji=feed.reddit.action_emoji("removed"))
+            _mark_item_as_actioned(client, feed, channel, ts, f"❌ REMOVED — {mod_reddit}", done_emoji=feed.reddit.action_emoji("removed"), done_by=mod_reddit)
             client.chat_postMessage(channel=channel, thread_ts=ts, text=f":x: *Removed* by {mod_reddit}\n{details}")
         # Removing takes the item out of the Reddit modqueue. Recording it done
         # here stops the next reconcile pass treating it as resolved-on-Reddit
@@ -1899,7 +1901,7 @@ def handle_cast_vote(ack: Any, body: Dict[str, Any], client: Any) -> None:
 
         reddit.record_vote(channel, item_id, user_id, vote_option)
         votes = reddit.get_votes(channel, item_id)
-        tally_text = reddit.format_vote_tally(votes)
+        tally_text = reddit.format_vote_tally(votes, reddit.mod_names)
 
         main_ts = item_info.get("slack_ts")
         cached_blocks: List[Dict[str, Any]] = item_info.get("slack_blocks", [])
@@ -2565,7 +2567,7 @@ def _reconcile_modqueue_state(web_client: SlackWebClient, feed: Feed, poll_inter
                 mod_name, action = reddit.get_item_resolution(item_id, item_data.get("item_type", "submission"))
                 emoji = reddit.action_emoji(action)
                 header = f"{emoji} DONE — {mod_name} ({action} on Reddit)" if mod_name else f"{reddit.DONE_EMOJI_DEFAULT} DONE (resolved on Reddit)"
-                _mark_item_as_actioned(web_client, feed, modqueue_channel, slack_ts, header, done_emoji=emoji)
+                _mark_item_as_actioned(web_client, feed, modqueue_channel, slack_ts, header, done_emoji=emoji, done_by=mod_name)
                 reddit.set_item_done_at(modqueue_channel, item_id, now, action=action)
                 logging.info(f"Auto-marked done: {item_id} ({header})")
                 changed = True

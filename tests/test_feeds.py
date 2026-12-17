@@ -109,18 +109,22 @@ def test_startup_opens_one_session_per_account(monkeypatch: pytest.MonkeyPatch) 
         opened.append(site)
         return FakeReddit()
 
+    monkeypatch.setattr(L, "mod_slack_ids", {"U_MOD": "terevos2", "U_BOTH": "global_name"})
     built = [L.Feed(sub, None, None, reddit_account=acct) for sub, acct in (("reformed", "reformedautomod"), ("whatcouldgowrong", "terevos2"), ("third", "terevos2"))]
+    built[1].mods = {"U_BOTH": "feed_name"}
     monkeypatch.setattr(L, "feeds", built)
     monkeypatch.setattr(L, "slack_token", "xoxb-test")
     monkeypatch.setattr(L, "app_token", "xapp-test")
     monkeypatch.setattr(L.praw, "Reddit", fake_reddit)
-    monkeypatch.setattr(L, "RedditActions", lambda sub, reddit, controls: type("RA", (), {"session": reddit, "adopt_legacy_logs": lambda s, c: None, "migrate_done_state": lambda s: None, "refresh_mod_list": lambda s: None})())
+    monkeypatch.setattr(L, "RedditActions", lambda sub, reddit, controls, mod_names: type("RA", (), {"session": reddit, "mod_names": mod_names, "adopt_legacy_logs": lambda s, c: None, "migrate_done_state": lambda s: None, "refresh_mod_list": lambda s: None})())
 
     L._startup()
 
     assert opened == ["reformedautomod", "terevos2"]
     assert built[1].reddit.session is built[2].reddit.session
     assert built[0].reddit.session is not built[1].reddit.session
+    assert built[0].reddit.mod_names == {"U_MOD": "terevos2", "U_BOTH": "global_name"}
+    assert built[1].reddit.mod_names == {"U_MOD": "terevos2", "U_BOTH": "feed_name"}, "a feed's own name for a mod wins"
 
 
 def test_startup_names_a_missing_praw_profile(monkeypatch: pytest.MonkeyPatch) -> None:

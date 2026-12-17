@@ -106,7 +106,7 @@ def test_done_uses_the_emoji_of_what_happened_on_reddit(wired: Any, fake_reddit:
     blocks = slack.last_update()["blocks"]
     assert blocks[0]["text"]["text"].endswith("❌ DONE — terevos2")
     marker = [b for b in blocks if RedditActions.is_done_marker(b)]
-    assert marker and marker[0]["text"]["text"] == "❌ DONE ❌"
+    assert marker and marker[0]["text"]["text"] == "❌ DONE by terevos2 ❌"
     assert any(p["text"] == "❌ Marked done by terevos2" for p in slack.posted)
 
 
